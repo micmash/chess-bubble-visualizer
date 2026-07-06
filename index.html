@@ -1,0 +1,1056 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chess Threat Visualizer</title>
+<style>
+  :root {
+    --bg: #1b1f26;
+    --panel: #242a33;
+    --text: #e8ecf1;
+    --muted: #9aa5b1;
+    --light-sq: #f0d9b5;
+    --dark-sq: #b58863;
+    --white-near: 77, 216, 255;    /* cyan → indigo  */
+    --white-far: 88, 101, 255;
+    --black-near: 255, 170, 80;    /* amber → crimson */
+    --black-far: 255, 60, 100;
+    --accent: #4da3ff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI", system-ui, sans-serif;
+    min-height: 100vh;
+  }
+  header {
+    padding: 18px 24px 6px;
+    text-align: center;
+    position: relative;
+  }
+  header h1 { margin: 0; font-size: 22px; font-weight: 600; }
+  header p  { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+
+  .layout {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 24px;
+    padding: 18px 24px 32px;
+    align-items: flex-start;
+    justify-content: center;
+  }
+
+  /* ---------- Board ---------- */
+  .board-wrap {
+    position: relative;
+    width: min(640px, 100vw - 48px);
+    aspect-ratio: 1;
+    border-radius: 6px;
+    overflow: hidden;
+    box-shadow: 0 8px 30px rgba(0,0,0,.45);
+    touch-action: none;
+    user-select: none;
+  }
+  #board {
+    position: absolute; inset: 0;
+    display: grid;
+    grid-template: repeat(8, 1fr) / repeat(8, 1fr);
+  }
+  .sq { position: relative; }
+  .sq.light { background: var(--light-sq); }
+  .sq.dark  { background: var(--dark-sq); }
+  .sq .coord {
+    position: absolute;
+    font-size: 10px;
+    font-weight: 600;
+    opacity: .55;
+    pointer-events: none;
+  }
+  .sq .coord.file { right: 3px; bottom: 1px; }
+  .sq .coord.rank { left: 3px; top: 1px; }
+  .sq.light .coord { color: var(--dark-sq); }
+  .sq.dark  .coord { color: var(--light-sq); }
+
+  .piece {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    font-family: "Segoe UI Symbol", "Noto Sans Symbols 2", sans-serif;
+    font-size: calc(min(640px, 100vw - 48px) / 8 * 0.78);
+    line-height: 1;
+    cursor: grab;
+    z-index: 3;
+  }
+  .piece.w { color: #fafafa; text-shadow: 0 0 3px #000, 0 1px 2px rgba(0,0,0,.8); }
+  .piece.b { color: #17181c; text-shadow: 0 0 3px rgba(255,255,255,.45), 0 1px 2px rgba(0,0,0,.5); }
+  .piece.hidden { visibility: hidden; }
+  #board.hide-pieces .piece { opacity: 0; }
+
+  #fx {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;   /* canvas is a replaced element: inset alone won't stretch it */
+    pointer-events: none;
+    z-index: 2;
+  }
+  #drag-ghost {
+    position: fixed;
+    pointer-events: none;
+    z-index: 100;
+    font-family: "Segoe UI Symbol", "Noto Sans Symbols 2", sans-serif;
+    line-height: 1;
+    transform: translate(-50%, -55%);
+    filter: drop-shadow(0 4px 8px rgba(0,0,0,.5));
+    display: none;
+  }
+
+  /* ---------- Sidebar ---------- */
+  .sidebar {
+    width: 300px;
+    max-width: 92vw;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .card {
+    background: var(--panel);
+    border-radius: 8px;
+    padding: 14px 16px;
+  }
+  .card h2 {
+    margin: 0 0 10px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  label.toggle {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 14px; padding: 4px 0; cursor: pointer;
+  }
+  label.toggle input { accent-color: var(--accent); width: 15px; height: 15px; }
+
+  .swatch {
+    display: inline-block; width: 12px; height: 12px; border-radius: 50%;
+    vertical-align: -1px; margin-right: 2px;
+  }
+  .swatch.w { background: linear-gradient(135deg, rgb(var(--white-near)), rgb(var(--white-far))); }
+  .swatch.b { background: linear-gradient(135deg, rgb(var(--black-near)), rgb(var(--black-far))); }
+  .swatch.n { background: linear-gradient(135deg, rgb(178,92,255), rgb(118,32,224)); }
+
+  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+  button {
+    background: #313a47;
+    color: var(--text);
+    border: 1px solid #40495a;
+    border-radius: 6px;
+    padding: 7px 12px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  button:hover { background: #3a4555; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #10131a; font-weight: 600; }
+  button.primary:hover { filter: brightness(1.1); }
+
+  #fen, #pgn {
+    width: 100%;
+    background: #1a1f27;
+    border: 1px solid #40495a;
+    border-radius: 6px;
+    color: var(--text);
+    padding: 8px 10px;
+    font-size: 12px;
+    font-family: Consolas, monospace;
+    margin-bottom: 8px;
+  }
+  #fen:focus, #pgn:focus { outline: 1px solid var(--accent); }
+  #pgn { min-height: 76px; resize: vertical; }
+  #game-nav {
+    display: none;
+    align-items: center;
+    gap: 6px;
+    margin-top: 8px;
+  }
+  #game-nav span { font-size: 13px; flex: 1; text-align: center; color: var(--muted); }
+
+  .hint { font-size: 12.5px; color: var(--muted); line-height: 1.55; margin: 0; }
+  .hint b { color: var(--text); font-weight: 600; }
+
+  .kofi {
+    position: absolute;
+    right: 24px;
+    top: 20px;
+    padding: 7px 14px;
+    border-radius: 999px;
+    background: #2e3644;
+    border: 1px solid #40495a;
+    color: var(--text);
+    font-size: 13px;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .kofi:hover { background: #3a4555; border-color: #ff5e5b; }
+  @media (max-width: 760px) {
+    .kofi { position: static; display: inline-block; margin-top: 10px; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Chess Threat Visualizer</h1>
+  <p>Bubbles show every square each piece sees — the hotter the glow, the more pieces cover it.</p>
+  <a class="kofi" href="https://ko-fi.com/macmish" target="_blank" rel="noopener">☕ Buy me a coffee</a>
+</header>
+
+<div class="layout">
+  <div class="board-wrap" id="board-wrap">
+    <div id="board"></div>
+    <canvas id="fx"></canvas>
+  </div>
+
+  <div class="sidebar">
+    <div class="card">
+      <h2>Mode</h2>
+      <label class="toggle"><input type="radio" name="mode" value="coverage" checked>
+        Side coverage</label>
+      <label class="toggle"><input type="radio" name="mode" value="net">
+        Net threat</label>
+      <p class="hint" style="margin-top:6px">
+        Net threat colors each square by who controls it:
+        <span class="swatch w"></span> white &nbsp;<span class="swatch b"></span> black
+        &nbsp;<span class="swatch n"></span> contested (even)</p>
+    </div>
+
+    <div class="card">
+      <h2>Layers</h2>
+      <label class="toggle"><input type="checkbox" id="show-white" checked>
+        <span class="swatch w"></span> White coverage</label>
+      <label class="toggle"><input type="checkbox" id="show-black" checked>
+        <span class="swatch b"></span> Black coverage</label>
+      <label class="toggle"><input type="checkbox" id="show-counts">
+        Attacker counts per square</label>
+      <label class="toggle"><input type="checkbox" id="weight-value">
+        Weight by piece value</label>
+      <label class="toggle"><input type="checkbox" id="hide-pieces">
+        Hide pieces</label>
+      <p class="hint" style="margin-top:6px">
+        Cheap attackers press hardest: a pawn's control counts full,
+        a queen's about a third — she can be chased off anything cheaper.</p>
+    </div>
+
+    <div class="card">
+      <h2>Position</h2>
+      <input id="fen" spellcheck="false" placeholder="FEN string…">
+      <div class="btn-row">
+        <button class="primary" id="load-fen">Load FEN</button>
+        <button id="reset">Start position</button>
+        <button id="clear">Empty board</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Import game</h2>
+      <textarea id="pgn" spellcheck="false"
+        placeholder="Paste a PGN or move list from chess.com…&#10;e.g. 1. e4 e5 2. Nf3 Nc6 3. Bb5 a6"></textarea>
+      <div class="btn-row">
+        <button class="primary" id="import-pgn">Import</button>
+      </div>
+      <div id="game-nav">
+        <button id="nav-first">⏮</button>
+        <button id="nav-prev">◀</button>
+        <span id="game-pos"></span>
+        <button id="nav-next">▶</button>
+        <button id="nav-last">⏭</button>
+      </div>
+      <p class="hint" id="import-error" style="color:#ff8a8a; margin:6px 0 0"></p>
+      <p class="hint" style="margin-top:6px">
+        On chess.com: <b>Share → PGN</b>, copy, paste here. After importing,
+        use the buttons or <b>arrow keys</b> to step through the game.</p>
+    </div>
+
+    <div class="card">
+      <h2>How to use</h2>
+      <p class="hint">
+        <b>Drag</b> a piece anywhere — while dragging, the bubbles preview what it
+        would see from the square under your cursor.<br>
+        <b>Hover</b> a piece to isolate its vision.<br>
+        <b>Right-click</b> a piece to remove it.<br>
+        Moves are free-form: no turn order, captures allowed.
+      </p>
+    </div>
+  </div>
+</div>
+
+<div id="drag-ghost"></div>
+
+<script>
+(() => {
+  // ---------- State ----------
+  // board[0] = a8 … board[63] = h1 (row-major, top to bottom)
+  let board = new Array(64).fill(null);        // entries like 'wP', 'bQ', or null
+  let hoverIdx = null;                          // square index of hovered piece
+  let drag = null;                              // { from, piece, target }
+  let game = null;                              // imported game: { positions, idx }
+
+  const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+  const GLYPHS = { P:'♟', N:'♞', B:'♝', R:'♜', Q:'♛', K:'♚' };
+  // Two-tone threat themes: `near` at the piece, `far` at the ray tip,
+  // `line` for the thin outline around each shape.
+  const THEME = {
+    w: { near: '77, 216, 255',  far: '88, 101, 255',  line: '150, 200, 255' },
+    b: { near: '255, 170, 80',  far: '255, 60, 100',  line: '255, 165, 120' },
+    n: { near: '178, 92, 255',  far: '118, 32, 224',  line: '198, 128, 255' },  // contested
+  };
+
+  // Control weight per piece type: ~1/√value, so cheap attackers dominate.
+  // A square is only as safe as its cheapest attacker allows.
+  const WEIGHT = { P: 1, N: 0.58, B: 0.58, R: 0.45, Q: 0.33, K: 0.5 };
+  const weighting = () => document.getElementById('weight-value').checked;
+
+  const wrap   = document.getElementById('board-wrap');
+  const boardEl= document.getElementById('board');
+  const canvas = document.getElementById('fx');
+  const ctx    = canvas.getContext('2d');
+  const ghost  = document.getElementById('drag-ghost');
+  const fenInput = document.getElementById('fen');
+
+  // ---------- FEN ----------
+  function parseFEN(fen) {
+    const rows = fen.trim().split(/\s+/)[0].split('/');
+    if (rows.length !== 8) return null;
+    const b = new Array(64).fill(null);
+    for (let r = 0; r < 8; r++) {
+      let c = 0;
+      for (const ch of rows[r]) {
+        if (/\d/.test(ch)) { c += +ch; }
+        else {
+          if (c > 7 || !'pnbrqkPNBRQK'.includes(ch)) return null;
+          b[r * 8 + c] = (ch === ch.toUpperCase() ? 'w' : 'b') + ch.toUpperCase();
+          c++;
+        }
+      }
+      if (c !== 8) return null;
+    }
+    return b;
+  }
+
+  function toFEN(b) {
+    const rows = [];
+    for (let r = 0; r < 8; r++) {
+      let row = '', empty = 0;
+      for (let c = 0; c < 8; c++) {
+        const p = b[r * 8 + c];
+        if (!p) { empty++; continue; }
+        if (empty) { row += empty; empty = 0; }
+        row += p[0] === 'w' ? p[1] : p[1].toLowerCase();
+      }
+      if (empty) row += empty;
+      rows.push(row);
+    }
+    return rows.join('/');
+  }
+
+  // ---------- Attack generation ----------
+  const KNIGHT = [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]];
+  const KING   = [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
+  const DIAG   = [[-1,-1],[-1,1],[1,-1],[1,1]];
+  const ORTHO  = [[-1,0],[1,0],[0,-1],[0,1]];
+
+  // Squares the piece at index i sees (attacks/defends), on board b.
+  function attacksFrom(b, i) {
+    const p = b[i];
+    if (!p) return [];
+    const color = p[0], type = p[1];
+    const r = (i / 8) | 0, c = i % 8;
+    const out = [];
+    const add = (rr, cc) => {                 // returns true if ray may continue
+      if (rr < 0 || rr > 7 || cc < 0 || cc > 7) return false;
+      out.push(rr * 8 + cc);
+      return b[rr * 8 + cc] === null;
+    };
+    if (type === 'P') {
+      const dr = color === 'w' ? -1 : 1;
+      add(r + dr, c - 1); add(r + dr, c + 1);
+    } else if (type === 'N') {
+      for (const [dr, dc] of KNIGHT) add(r + dr, c + dc);
+    } else if (type === 'K') {
+      for (const [dr, dc] of KING) add(r + dr, c + dc);
+    } else {
+      const dirs = type === 'B' ? DIAG : type === 'R' ? ORTHO : DIAG.concat(ORTHO);
+      for (const [dr, dc] of dirs) {
+        let rr = r + dr, cc = c + dc;
+        while (add(rr, cc)) { rr += dr; cc += dc; }
+      }
+    }
+    return out;
+  }
+
+  // ---------- SAN replay (PGN import) ----------
+
+  // Pseudo-legal destination squares (moves, not attacks) for SAN matching.
+  function movesFrom(b, i, ep) {
+    const p = b[i], color = p[0], type = p[1];
+    if (type !== 'P')
+      return attacksFrom(b, i).filter(s => !b[s] || b[s][0] !== color);
+    const r = (i / 8) | 0, c = i % 8;
+    const dr = color === 'w' ? -1 : 1;
+    const out = [];
+    const one = (r + dr) * 8 + c;
+    if (r + dr >= 0 && r + dr < 8 && !b[one]) {
+      out.push(one);
+      const two = (r + 2 * dr) * 8 + c;
+      if (r === (color === 'w' ? 6 : 1) && !b[two]) out.push(two);
+    }
+    for (const dc of [-1, 1]) {
+      const rr = r + dr, cc = c + dc;
+      if (rr < 0 || rr > 7 || cc < 0 || cc > 7) continue;
+      const t = rr * 8 + cc;
+      if ((b[t] && b[t][0] !== color) || t === ep) out.push(t);
+    }
+    return out;
+  }
+
+  function inCheck(b, color) {
+    const k = b.indexOf(color + 'K');
+    if (k < 0) return false;
+    for (let i = 0; i < 64; i++)
+      if (b[i] && b[i][0] !== color && attacksFrom(b, i).includes(k)) return true;
+    return false;
+  }
+
+  function makeMove(b, from, to, ep, promo, color) {
+    const nb = b.slice();
+    const p = nb[from];
+    // en passant: pawn capturing onto the empty ep square
+    if (p[1] === 'P' && to === ep && nb[to] === null && (to % 8) !== (from % 8))
+      nb[to + (color === 'w' ? 8 : -8)] = null;
+    nb[to] = promo ? color + promo : p;
+    nb[from] = null;
+    return nb;
+  }
+
+  // Applies one SAN token; returns { board, ep } or throws.
+  function applySAN(b, san, color, ep) {
+    san = san.replace(/[+#!?]+$/g, '');
+    if (/^(O-O|0-0)(-O|-0)?$/.test(san)) {
+      const long = san.length > 3;
+      const r = color === 'w' ? 7 : 0;
+      const kFrom = r * 8 + 4, rFrom = r * 8 + (long ? 0 : 7);
+      if (b[kFrom] !== color + 'K' || b[rFrom] !== color + 'R')
+        throw new Error('castling pieces missing');
+      const nb = b.slice();
+      nb[kFrom] = null; nb[rFrom] = null;
+      nb[r * 8 + (long ? 2 : 6)] = color + 'K';
+      nb[r * 8 + (long ? 3 : 5)] = color + 'R';
+      return { board: nb, ep: null };
+    }
+    const m = /^([NBRQK])?([a-h])?([1-8])?x?([a-h][1-8])(?:=([NBRQ]))?$/.exec(san);
+    if (!m) throw new Error('unrecognized move');
+    const [, pc, dFile, dRank, dest, promo] = m;
+    const type = pc || 'P';
+    const to = 'abcdefgh'.indexOf(dest[0]) + (8 - +dest[1]) * 8;
+    const cands = [];
+    for (let i = 0; i < 64; i++) {
+      if (b[i] !== color + type) continue;
+      if (dFile && i % 8 !== 'abcdefgh'.indexOf(dFile)) continue;
+      if (dRank && ((i / 8) | 0) !== 8 - +dRank) continue;
+      if (!movesFrom(b, i, ep).includes(to)) continue;
+      const nb = makeMove(b, i, to, ep, promo, color);
+      if (!inCheck(nb, color)) cands.push({ from: i, nb });
+    }
+    if (cands.length !== 1)
+      throw new Error(cands.length ? 'ambiguous move' : 'no legal piece for move');
+    const from = cands[0].from;
+    const nep = (type === 'P' && Math.abs(((from / 8) | 0) - ((to / 8) | 0)) === 2)
+      ? (from + to) / 2 : null;
+    return { board: cands[0].nb, ep: nep };
+  }
+
+  // PGN / move-list text → array of SAN tokens.
+  function parseMoves(text) {
+    text = text.replace(/\[[^\]]*\]/g, ' ')      // headers
+               .replace(/\{[^}]*\}/g, ' ');       // comments
+    let prev;                                     // (possibly nested) variations
+    do { prev = text; text = text.replace(/\([^()]*\)/g, ' '); } while (text !== prev);
+    const moves = [];
+    for (let tk of text.split(/\s+/)) {
+      tk = tk.replace(/^\d+\.+/, '');
+      if (!tk || /^\.+$/.test(tk)) continue;
+      if (/^(1-0|0-1|1\/2-1\/2|\*)$/.test(tk)) continue;
+      if (/^\$\d+$/.test(tk) || /^e\.p\.?$/i.test(tk)) continue;
+      moves.push(tk);
+    }
+    return moves;
+  }
+
+  // ---------- Board DOM ----------
+  const squares = [];
+  for (let i = 0; i < 64; i++) {
+    const r = (i / 8) | 0, c = i % 8;
+    const sq = document.createElement('div');
+    sq.className = 'sq ' + ((r + c) % 2 ? 'dark' : 'light');
+    sq.dataset.idx = i;
+    if (r === 7) sq.insertAdjacentHTML('beforeend',
+      `<span class="coord file">${'abcdefgh'[c]}</span>`);
+    if (c === 0) sq.insertAdjacentHTML('beforeend',
+      `<span class="coord rank">${8 - r}</span>`);
+    boardEl.appendChild(sq);
+    squares.push(sq);
+  }
+
+  function renderPieces() {
+    for (let i = 0; i < 64; i++) {
+      const old = squares[i].querySelector('.piece');
+      if (old) old.remove();
+      const p = board[i];
+      if (!p) continue;
+      const el = document.createElement('span');
+      el.className = 'piece ' + p[0];
+      el.textContent = GLYPHS[p[1]];
+      squares[i].appendChild(el);
+    }
+    fenInput.value = toFEN(board);
+  }
+
+  // ---------- Canvas overlay ----------
+  let cssSize = 0;   // board size in CSS px; all drawing derives from this
+  let dpr = 1;
+
+  // Offscreen canvases: one piece's shapes render into `pieceC`, the side's
+  // intensity accumulates in `layerC`, its silhouette is tinted in `silC`,
+  // and the outline ring is built in `rimC`.
+  const pieceC = document.createElement('canvas'), pieceX = pieceC.getContext('2d');
+  const layerC = document.createElement('canvas'), layerX = layerC.getContext('2d');
+  const silC   = document.createElement('canvas'), silX   = silC.getContext('2d');
+  const rimC   = document.createElement('canvas'), rimX   = rimC.getContext('2d');
+  // snapshots of each side's finished field, for the contested-overlap pass
+  const ovWC   = document.createElement('canvas'), ovWX   = ovWC.getContext('2d');
+  const ovBC   = document.createElement('canvas'), ovBX   = ovBC.getContext('2d');
+
+  function resizeCanvas() {
+    const rect = wrap.getBoundingClientRect();
+    dpr = window.devicePixelRatio || 1;
+    cssSize = rect.width;
+    canvas.width = Math.round(rect.width * dpr);
+    canvas.height = Math.round(rect.height * dpr);
+    for (const c of [pieceC, layerC, silC, rimC, ovWC, ovBC]) {
+      c.width = canvas.width;
+      c.height = canvas.height;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawBubbles();
+  }
+
+  function ring(i, t) {
+    const cell = cssSize / 8;
+    const [x, y] = sqCenter(i);
+    ctx.strokeStyle = `rgba(${t.line}, 0.95)`;
+    ctx.lineWidth = Math.max(2, cell * 0.045);
+    ctx.beginPath();
+    ctx.arc(x, y, cell * 0.42, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  function sqCenter(i) {
+    const cell = cssSize / 8;
+    return [(i % 8) * cell + cell / 2, ((i / 8) | 0) * cell + cell / 2];
+  }
+
+  // Rounded capsule path along the segment (x0,y0)→(x1,y1), radius r.
+  function capsule(x0, y0, x1, y1, r) {
+    const th = Math.atan2(y1 - y0, x1 - x0);
+    const p = new Path2D();
+    p.arc(x0, y0, r, th + Math.PI / 2, th - Math.PI / 2);
+    p.arc(x1, y1, r, th - Math.PI / 2, th + Math.PI / 2);
+    p.closePath();
+    return p;
+  }
+
+  // ----- Opaque shape primitives (drawn into the union layer) -----
+  // Shapes are fully opaque so a side's coverage unions into one blob;
+  // translucency and the outline are applied to the merged layer as a whole.
+
+  function beamShape(g, x0, y0, x1, y1, t, w) {
+    const grad = g.createLinearGradient(x0, y0, x1, y1);
+    grad.addColorStop(0, `rgb(${t.near})`);
+    grad.addColorStop(1, `rgb(${t.far})`);
+    g.fillStyle = grad;
+    g.fill(capsule(x0, y0, x1, y1, w / 2));
+  }
+
+  function discShape(g, i, t, rad) {
+    const [x, y] = sqCenter(i);
+    const grad = g.createRadialGradient(x, y, rad * 0.15, x, y, rad);
+    grad.addColorStop(0, `rgb(${t.near})`);
+    grad.addColorStop(1, `rgb(${t.far})`);
+    g.fillStyle = grad;
+    g.beginPath();
+    g.arc(x, y, rad, 0, Math.PI * 2);
+    g.fill();
+  }
+
+  // One piece's threat geometry: rays from the piece, stems + landing
+  // discs for knights, an anchor disc on the piece's own square.
+  function drawPieceShapes(g, b, i) {
+    const p = b[i];
+    if (!p) return;
+    const t = THEME[p[0]];
+    const cell = cssSize / 8;
+    const [cx, cy] = sqCenter(i);
+    const r = (i / 8) | 0, c = i % 8;
+    const inB = (rr, cc) => rr >= 0 && rr < 8 && cc >= 0 && cc < 8;
+    const type = p[1];
+
+    if (type === 'N') {
+      for (const [dr, dc] of KNIGHT) {
+        const rr = r + dr, cc = c + dc;
+        if (!inB(rr, cc)) continue;
+        const [tx, ty] = sqCenter(rr * 8 + cc);
+        beamShape(g, cx, cy, tx, ty, t, cell * 0.17);
+        discShape(g, rr * 8 + cc, t, cell * 0.42);
+      }
+    } else if (type === 'P' || type === 'K') {
+      const dirs = type === 'K' ? KING
+        : (p[0] === 'w' ? [[-1, -1], [-1, 1]] : [[1, -1], [1, 1]]);
+      for (const [dr, dc] of dirs) {
+        const rr = r + dr, cc = c + dc;
+        if (!inB(rr, cc)) continue;
+        const [tx, ty] = sqCenter(rr * 8 + cc);
+        beamShape(g, cx, cy, tx, ty, t, cell * 0.78);
+      }
+    } else {
+      // sliders: one beam per direction, ending at the first blocker or edge
+      const dirs = type === 'B' ? DIAG : type === 'R' ? ORTHO : DIAG.concat(ORTHO);
+      for (const [dr, dc] of dirs) {
+        let rr = r + dr, cc = c + dc, last = null;
+        while (inB(rr, cc)) {
+          last = rr * 8 + cc;
+          if (b[last]) break;
+          rr += dr; cc += dc;
+        }
+        if (last == null) continue;
+        const [tx, ty] = sqCenter(last);
+        // ≥ cell/√2 so parallel diagonal rays meet without seams
+        beamShape(g, cx, cy, tx, ty, t, cell * 0.78);
+      }
+    }
+    discShape(g, i, t, cell * 0.42);   // anchor on the piece itself
+  }
+
+  // Merge one side's coverage into a single blob whose opacity encodes how
+  // many pieces see each pixel: every piece stamps its whole shape once at
+  // `step` alpha, and the stamps compound — 1 watcher is faint, many are
+  // heavy. A piece's own overlapping rays can't double-count because each
+  // piece is flattened in `pieceC` before being stamped.
+  function drawLayer(b, indices, step, layerAlpha, weighted) {
+    if (!indices.length) return;
+    const t = THEME[b[indices[0]][0]];
+    const w = canvas.width, h = canvas.height;
+
+    // intensity accumulation
+    layerX.setTransform(1, 0, 0, 1, 0, 0);
+    layerX.clearRect(0, 0, w, h);
+    for (const i of indices) {
+      pieceX.setTransform(dpr, 0, 0, dpr, 0, 0);
+      pieceX.clearRect(0, 0, cssSize, cssSize);
+      drawPieceShapes(pieceX, b, i);
+      layerX.globalAlpha = step * (weighted ? WEIGHT[b[i][1]] : 1);
+      layerX.drawImage(pieceC, 0, 0);
+    }
+    layerX.globalAlpha = 1;
+
+    // solid union silhouette
+    silX.setTransform(dpr, 0, 0, dpr, 0, 0);
+    silX.clearRect(0, 0, cssSize, cssSize);
+    for (const i of indices) drawPieceShapes(silX, b, i);
+
+    finishLayer(t, Math.min(0.9, step * 3), layerAlpha);
+  }
+
+  // Shared tail of the layer pipeline. Expects the intensity field in
+  // `layerC` and the opaque region silhouette in `silC`; builds the outline
+  // rim, smooths the interior, and composites both onto the board.
+  function finishLayer(t, outlineAlpha, fillAlpha) {
+    const w = canvas.width, h = canvas.height;
+
+    // tint the silhouette in the outline color
+    silX.globalCompositeOperation = 'source-in';
+    silX.setTransform(1, 0, 0, 1, 0, 0);
+    silX.fillStyle = `rgb(${t.line})`;
+    silX.fillRect(0, 0, w, h);
+    silX.globalCompositeOperation = 'source-over';
+
+    // rim = silhouette dilated in 8 directions, minus the silhouette
+    const d = Math.max(1, 1.25 * dpr);
+    rimX.setTransform(1, 0, 0, 1, 0, 0);
+    rimX.clearRect(0, 0, w, h);
+    for (const [ox, oy] of [[d,0],[-d,0],[0,d],[0,-d],[d,d],[d,-d],[-d,d],[-d,-d]])
+      rimX.drawImage(silC, ox, oy);
+    rimX.globalCompositeOperation = 'destination-out';
+    rimX.drawImage(silC, 0, 0);
+    rimX.globalCompositeOperation = 'source-over';
+
+    // smooth the interior: blur the stamped intensity into one soft field,
+    // then clip it back to the crisp silhouette so no internal edges survive
+    // (pieceC is free here — any stamping is already done with it)
+    pieceX.setTransform(1, 0, 0, 1, 0, 0);
+    pieceX.clearRect(0, 0, w, h);
+    if ('filter' in pieceX) pieceX.filter = `blur(${(cssSize / 8) * 0.22 * dpr}px)`;
+    pieceX.drawImage(layerC, 0, 0);
+    pieceX.filter = 'none';
+    pieceX.globalCompositeOperation = 'destination-in';
+    pieceX.drawImage(silC, 0, 0);
+    pieceX.globalCompositeOperation = 'source-over';
+
+    // composite: outline first, intensity-mapped fill on top
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = outlineAlpha;
+    ctx.drawImage(rimC, 0, 0);
+    ctx.globalAlpha = fillAlpha;
+    ctx.drawImage(pieceC, 0, 0);
+    ctx.restore();
+  }
+
+  // Rounded square stamp used by net-threat mode.
+  function squareStamp(g, i, t) {
+    const cell = cssSize / 8;
+    const x = (i % 8) * cell, y = ((i / 8) | 0) * cell;
+    const [cx, cy] = sqCenter(i);
+    const grad = g.createRadialGradient(cx, cy, cell * 0.1, cx, cy, cell * 0.72);
+    grad.addColorStop(0, `rgb(${t.near})`);
+    grad.addColorStop(1, `rgb(${t.far})`);
+    g.fillStyle = grad;
+    g.beginPath();
+    g.roundRect(x + cell * 0.02, y + cell * 0.02, cell * 0.96, cell * 0.96, cell * 0.18);
+    g.fill();
+  }
+
+  // Net-threat region: entries are [square, magnitude]; opacity scales with
+  // magnitude (how lopsided or hotly contested the square is).
+  function drawNetLayer(entries, t, base, perStep, cap) {
+    if (!entries.length) return;
+    layerX.setTransform(dpr, 0, 0, dpr, 0, 0);
+    layerX.clearRect(0, 0, cssSize, cssSize);
+    for (const [i, mag] of entries) {
+      layerX.globalAlpha = Math.min(cap, base + perStep * (mag - 1));
+      squareStamp(layerX, i, t);
+    }
+    layerX.globalAlpha = 1;
+
+    silX.setTransform(dpr, 0, 0, dpr, 0, 0);
+    silX.clearRect(0, 0, cssSize, cssSize);
+    for (const [i] of entries) squareStamp(silX, i, t);
+
+    finishLayer(t, 0.5, 1);
+  }
+
+  // Copy the most recent finished field (left in pieceC by finishLayer).
+  function snapField(target) {
+    const x = target.getContext('2d');
+    x.setTransform(1, 0, 0, 1, 0, 0);
+    x.clearRect(0, 0, target.width, target.height);
+    x.drawImage(pieceC, 0, 0);
+  }
+
+  function countMaps(b, weighted) {
+    const white = new Array(64).fill(0), black = new Array(64).fill(0);
+    for (let i = 0; i < 64; i++) {
+      const p = b[i];
+      if (!p) continue;
+      const map = p[0] === 'w' ? white : black;
+      const v = weighted ? WEIGHT[p[1]] : 1;
+      for (const s of attacksFrom(b, i)) map[s] += v;
+    }
+    return { white, black };
+  }
+
+  function drawCounts(b) {
+    const cell = cssSize / 8;
+    const { white, black } = countMaps(b, weighting());
+    const fmt = v => Math.round(v * 10) / 10;
+    ctx.font = `600 ${Math.round(cell * 0.2)}px "Segoe UI", sans-serif`;
+    ctx.shadowColor = 'rgba(0,0,0,.7)';
+    ctx.shadowBlur = 3;
+    for (let i = 0; i < 64; i++) {
+      const x = (i % 8) * cell, y = ((i / 8) | 0) * cell;
+      if (white[i]) {
+        ctx.fillStyle = `rgb(${THEME.w.far})`;
+        ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+        ctx.fillText(fmt(white[i]), x + cell * 0.08, y + cell * 0.06);
+      }
+      if (black[i]) {
+        ctx.fillStyle = `rgb(${THEME.b.far})`;
+        ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
+        ctx.fillText(fmt(black[i]), x + cell * 0.92, y + cell * 0.94);
+      }
+    }
+    ctx.shadowBlur = 0;
+  }
+
+  function drawBubbles() {
+    ctx.clearRect(0, 0, cssSize, cssSize);
+
+    // Drag preview: only the dragged piece's vision from the hovered square.
+    if (drag) {
+      const b = board.slice();
+      b[drag.from] = null;
+      const at = drag.target != null ? drag.target : drag.from;
+      b[at] = drag.piece;
+      drawLayer(b, [at], 0.55, 1);
+      ring(at, THEME[drag.piece[0]]);
+      return;
+    }
+
+    // Hover isolation: only the hovered piece's vision.
+    if (hoverIdx != null && board[hoverIdx]) {
+      drawLayer(board, [hoverIdx], 0.55, 1);
+      ring(hoverIdx, THEME[board[hoverIdx][0]]);
+      if (document.getElementById('show-counts').checked) drawCounts(board);
+      return;
+    }
+
+    const net = document.querySelector('input[name="mode"]:checked').value === 'net';
+    const showW = document.getElementById('show-white').checked;
+    const showB = document.getElementById('show-black').checked;
+    if (net) {
+      // Net threat: each square colored by who holds the balance there.
+      const { white, black } = countMaps(board, weighting());
+      const pos = [], neg = [], even = [];
+      for (let i = 0; i < 64; i++) {
+        if (white[i] + black[i] === 0) continue;
+        const diff = white[i] - black[i];
+        if (diff > 0.001) pos.push([i, diff]);
+        else if (diff < -0.001) neg.push([i, -diff]);
+        else even.push([i, white[i]]);
+      }
+      // weighted magnitudes run smaller (weights ≤ 1), so scale up to keep
+      // the same visual ceiling; contested needs both sides visible
+      if (weighting()) {
+        if (showW) drawNetLayer(pos, THEME.w, 0.3, 0.28, 0.85);
+        if (showB) drawNetLayer(neg, THEME.b, 0.3, 0.28, 0.85);
+        if (showW && showB) drawNetLayer(even, THEME.n, 0.34, 0.12, 0.55);
+      } else {
+        if (showW) drawNetLayer(pos, THEME.w, 0.25, 0.17, 0.85);
+        if (showB) drawNetLayer(neg, THEME.b, 0.25, 0.17, 0.85);
+        if (showW && showB) drawNetLayer(even, THEME.n, 0.3, 0.07, 0.55);
+      }
+    } else {
+      // Side coverage: one merged blob per side.
+      const wIdx = [], bIdx = [];
+      for (let i = 0; i < 64; i++) {
+        const p = board[i];
+        if (!p) continue;
+        (p[0] === 'w' ? wIdx : bIdx).push(i);
+      }
+      // higher base step under weighting: weights ≤ 1 would otherwise
+      // deflate the whole map
+      const step = weighting() ? 0.3 : 0.2;
+      const wOn = showW && wIdx.length > 0, bOn = showB && bIdx.length > 0;
+      if (wOn) { drawLayer(board, wIdx, step, 1, weighting()); snapField(ovWC); }
+      if (bOn) { drawLayer(board, bIdx, step, 1, weighting()); snapField(ovBC); }
+
+      // Contested overlap: where both fields are present, add purple whose
+      // alpha is the product of the two intensities (stamped 3× to amplify).
+      if (wOn && bOn) {
+        silX.setTransform(1, 0, 0, 1, 0, 0);
+        silX.clearRect(0, 0, canvas.width, canvas.height);
+        silX.drawImage(ovWC, 0, 0);
+        silX.globalCompositeOperation = 'source-in';
+        silX.drawImage(ovBC, 0, 0);
+        silX.fillStyle = `rgb(${THEME.n.far})`;
+        silX.fillRect(0, 0, canvas.width, canvas.height);
+        silX.globalCompositeOperation = 'source-over';
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        for (let k = 0; k < 3; k++) ctx.drawImage(silC, 0, 0);
+        ctx.restore();
+      }
+    }
+    if (document.getElementById('show-counts').checked) drawCounts(board);
+  }
+
+  // ---------- Interaction ----------
+  function squareAt(clientX, clientY) {
+    const rect = wrap.getBoundingClientRect();
+    const c = Math.floor((clientX - rect.left) / rect.width * 8);
+    const r = Math.floor((clientY - rect.top) / rect.height * 8);
+    if (r < 0 || r > 7 || c < 0 || c > 7) return null;
+    return r * 8 + c;
+  }
+
+  wrap.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    const i = squareAt(e.clientX, e.clientY);
+    if (i == null || !board[i]) return;
+    drag = { from: i, piece: board[i], target: i };
+    wrap.setPointerCapture(e.pointerId);
+    const pieceEl = squares[i].querySelector('.piece');
+    if (pieceEl) pieceEl.classList.add('hidden');
+    ghost.textContent = GLYPHS[board[i][1]];
+    ghost.className = '';
+    ghost.style.display = 'block';
+    ghost.style.fontSize = (wrap.getBoundingClientRect().width / 8 * 0.85) + 'px';
+    ghost.style.color = board[i][0] === 'w' ? '#fafafa' : '#17181c';
+    ghost.style.textShadow = board[i][0] === 'w'
+      ? '0 0 3px #000' : '0 0 3px rgba(255,255,255,.5)';
+    moveGhost(e);
+    drawBubbles();
+    e.preventDefault();
+  });
+
+  function moveGhost(e) {
+    ghost.style.left = e.clientX + 'px';
+    ghost.style.top = e.clientY + 'px';
+  }
+
+  wrap.addEventListener('pointermove', e => {
+    if (drag) {
+      moveGhost(e);
+      const t = squareAt(e.clientX, e.clientY);
+      if (t !== drag.target) { drag.target = t; drawBubbles(); }
+      return;
+    }
+    const i = squareAt(e.clientX, e.clientY);
+    const h = (i != null && board[i]) ? i : null;
+    if (h !== hoverIdx) { hoverIdx = h; drawBubbles(); }
+  });
+
+  wrap.addEventListener('pointerleave', () => {
+    if (!drag && hoverIdx != null) { hoverIdx = null; drawBubbles(); }
+  });
+
+  wrap.addEventListener('pointerup', e => {
+    if (!drag) return;
+    const t = squareAt(e.clientX, e.clientY);
+    if (t != null && t !== drag.from) {
+      board[drag.from] = null;
+      board[t] = drag.piece;
+      clearGame();   // manual edit diverges from the imported game
+    }
+    drag = null;
+    ghost.style.display = 'none';
+    hoverIdx = t != null && board[t] ? t : null;
+    renderPieces();
+    drawBubbles();
+  });
+
+  wrap.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    const i = squareAt(e.clientX, e.clientY);
+    if (i != null && board[i]) {
+      board[i] = null;
+      if (hoverIdx === i) hoverIdx = null;
+      clearGame();
+      renderPieces();
+      drawBubbles();
+    }
+  });
+
+  // ---------- Controls ----------
+  for (const id of ['show-white', 'show-black', 'show-counts', 'weight-value'])
+    document.getElementById(id).addEventListener('change', drawBubbles);
+  for (const el of document.querySelectorAll('input[name="mode"]'))
+    el.addEventListener('change', drawBubbles);
+  document.getElementById('hide-pieces').addEventListener('change', e =>
+    boardEl.classList.toggle('hide-pieces', e.target.checked));
+
+  // ----- Game import & navigation -----
+  function clearGame() {
+    if (!game) return;
+    game = null;
+    updateNav();
+  }
+
+  function updateNav() {
+    document.getElementById('game-nav').style.display = game ? 'flex' : 'none';
+    if (game)
+      document.getElementById('game-pos').textContent =
+        `move ${game.idx} / ${game.positions.length - 1}`;
+  }
+
+  function goTo(idx) {
+    if (!game) return;
+    game.idx = Math.max(0, Math.min(game.positions.length - 1, idx));
+    board = game.positions[game.idx].slice();
+    renderPieces();
+    drawBubbles();
+    updateNav();
+  }
+
+  document.getElementById('import-pgn').addEventListener('click', () => {
+    const errEl = document.getElementById('import-error');
+    errEl.textContent = '';
+    const moves = parseMoves(document.getElementById('pgn').value);
+    if (!moves.length) { errEl.textContent = 'No moves found in the pasted text.'; return; }
+    let b = parseFEN(START_FEN), ep = null, color = 'w';
+    const positions = [b];
+    for (let k = 0; k < moves.length; k++) {
+      try {
+        ({ board: b, ep } = applySAN(b, moves[k], color, ep));
+      } catch (e) {
+        errEl.textContent = `Couldn't play ${Math.floor(k / 2) + 1}${color === 'w' ? '.' : '…'} ` +
+          `${moves[k]} (${e.message}) — imported up to that point.`;
+        break;
+      }
+      positions.push(b);
+      color = color === 'w' ? 'b' : 'w';
+    }
+    if (positions.length === 1) return;   // first move already failed
+    game = { positions, idx: positions.length - 1 };
+    document.getElementById('pgn').blur();
+    goTo(game.idx);
+  });
+
+  document.getElementById('nav-first').addEventListener('click', () => goTo(0));
+  document.getElementById('nav-prev').addEventListener('click', () => game && goTo(game.idx - 1));
+  document.getElementById('nav-next').addEventListener('click', () => game && goTo(game.idx + 1));
+  document.getElementById('nav-last').addEventListener('click', () => game && goTo(Infinity));
+
+  document.addEventListener('keydown', e => {
+    if (!game) return;
+    const tag = e.target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (e.key === 'ArrowLeft') { goTo(game.idx - 1); e.preventDefault(); }
+    if (e.key === 'ArrowRight') { goTo(game.idx + 1); e.preventDefault(); }
+  });
+
+  document.getElementById('load-fen').addEventListener('click', () => {
+    const b = parseFEN(fenInput.value);
+    if (!b) { fenInput.style.outline = '1px solid #ff5c5c'; return; }
+    fenInput.style.outline = '';
+    board = b;
+    clearGame();
+    renderPieces();
+    drawBubbles();
+  });
+  fenInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter') document.getElementById('load-fen').click();
+  });
+
+  document.getElementById('reset').addEventListener('click', () => {
+    board = parseFEN(START_FEN);
+    clearGame();
+    renderPieces();
+    drawBubbles();
+  });
+
+  document.getElementById('clear').addEventListener('click', () => {
+    board = new Array(64).fill(null);
+    clearGame();
+    renderPieces();
+    drawBubbles();
+  });
+
+  // ---------- Init ----------
+  new ResizeObserver(resizeCanvas).observe(wrap);
+  board = parseFEN(START_FEN);
+  renderPieces();
+  resizeCanvas();
+})();
+</script>
+</body>
+</html>
